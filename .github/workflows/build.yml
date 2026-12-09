@@ -1,0 +1,83 @@
+name: Build & Validate
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            name: macOS
+            pluginval_zip: pluginval_macOS.zip
+            pluginval: ./pluginval.app/Contents/MacOS/pluginval
+          - os: windows-2022
+            name: Windows-x64
+            pluginval_zip: pluginval_Windows.zip
+            pluginval: ./pluginval.exe
+          - os: ubuntu-24.04
+            name: Linux-x64
+            pluginval_zip: pluginval_Linux.zip
+            pluginval: xvfb-run -a ./pluginval
+
+    runs-on: ${{ matrix.os }}
+    name: ${{ matrix.name }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux Dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build pkg-config xvfb \
+            libasound2-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxext-dev libxi-dev \
+            libfreetype-dev libfontconfig1-dev libcurl4-openssl-dev
+
+      - name: Configure CMake
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            cmake -B build -G "Visual Studio 17 2022" -A x64
+          else
+            cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          fi
+
+      - name: Build
+        shell: bash
+        run: cmake --build build --config Release --parallel 4
+
+      - name: Run Unit Tests
+        shell: bash
+        run: |
+          TEST_BIN=$(find build -type f \( -name "DonKeyAcousticTests" -o -name "DonKeyAcousticTests.exe" \) | head -n 1)
+          echo "Running $TEST_BIN"
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            xvfb-run -a "$TEST_BIN"
+          else
+            "$TEST_BIN"
+          fi
+
+      - name: Validate VST3 with pluginval (Level 10)
+        shell: bash
+        run: |
+          curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors -o pv.zip \
+            "https://github.com/Tracktion/pluginval/releases/download/v1.0.4/${{ matrix.pluginval_zip }}"
+          unzip -oq pv.zip
+          VST3_PATH=$(find build -type d -name "Don Key Acoustic.vst3" | head -n 1)
+          ${{ matrix.pluginval }} --strictness-level 10 --skip-gui-tests --timeout-ms 600000 --validate "$VST3_PATH"
+
+      - name: Upload VST3 Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Don-Key-Acoustic-${{ matrix.name }}-VST3
+          path: build/DonKeyAcoustic_artefacts/Release/VST3/

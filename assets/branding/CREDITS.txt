@@ -1,0 +1,25 @@
+Instrumento virtual VST3 / Standalone de guitarra acústica (cuerdas de acero Dreadnought y cuerdas de nylon clásica) con muestras reales multi-capa de dominio público y diseño fotorrealista.
+
+© 2026 Manuel Camargo — Don-Key Plugins.
+
+LICENCIA
+Don-Key Acoustic es software libre y gratuito: puedes usarlo, estudiarlo, modificarlo y compartirlo bajo los términos de la GNU General Public License, versión 3 (GPLv3). Quien distribuya el plugin o una versión modificada debe hacerlo con la misma licencia y entregando el código fuente.
+
+Se distribuye SIN NINGUNA GARANTÍA, ni siquiera la de comerciabilidad o idoneidad para un propósito particular. Consulta el archivo LICENSE para más detalles.
+
+La música y grabaciones que crees con Don-Key Acoustic son 100% tuyas y no quedan sujetas a esta licencia.
+
+Código fuente: https://github.com/manueljcamargop/donkey-acoustic-vst3
+
+SONIDOS (DOMINIO PÚBLICO LEGAL — CC0-1.0)
+Todas las muestras de guitarra acústica incluidas pertenecen al dominio público bajo licencia Creative Commons Zero 1.0 Universal (CC0-1.0), libres para uso comercial y no comercial sin restricciones:
+• Meta Steel Guitar (facebookincubator/Meta-open-sound) — 135 muestras cromáticas por cuerda (E2–C6, 3 capas dinámicas de velocidad: suave, medio, fuerte).
+• Meta Nylon Guitar (facebookincubator/Meta-open-sound) — 132 muestras cromáticas de guitarra clásica (E2–B5, capas fingerstyle y púa).
+
+COMPONENTES DE TERCEROS
+• JUCE 9 — © Raw Material Software Limited. Usado bajo licencia GPLv3 (juce.com).
+• VST3 SDK — © Steinberg Media Technologies GmbH. Licencia MIT. VST es una marca registrada de Steinberg Media Technologies GmbH.
+• Reverb estéreo implementada con juce::dsp::Reverb (basada en Freeverb, dominio público).
+• Decodificador Ogg Vorbis incluido en JUCE (licencias BSD).
+
+Don-Key Acoustic no está afiliado a Steinberg, Raw Material Software ni Meta Platforms, Inc.
