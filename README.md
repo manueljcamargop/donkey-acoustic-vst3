@@ -53,3 +53,11 @@ ctest --test-dir build --output-on-failure
 
 El artefacto VST3 compilado se genera en:
 `build/DonKeyAcoustic_artefacts/Release/VST3/Don Key Acoustic.vst3`
+
+### Instalador macOS (.pkg)
+
+```bash
+tools/make-mac-pkg.sh            # usa ./build por defecto
+```
+
+Genera `dist/Don-Key-Acoustic-<versión>-macOS.pkg`, que instala el VST3 (universal arm64 + x86_64, firma ad-hoc) en `/Library/Audio/Plug-Ins/VST3`.
