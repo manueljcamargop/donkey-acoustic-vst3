@@ -15,6 +15,8 @@ namespace donkey::params
     inline constexpr const char* reverbMix     = "reverbMix";     // 0..100 %
     inline constexpr const char* stereoWidth   = "stereoWidth";   // 0..100 %
     inline constexpr const char* masterGainDb  = "masterGainDb";  // -24..+6 dB
+    inline constexpr const char* strumMode     = "strumMode";     // bool: MIDI keyboard strum mode (C1-A1 keyswitches)
+    inline constexpr const char* strumSpeedMs  = "strumSpeedMs";  // 8..60 ms between strings
 
     inline juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
     {
@@ -92,6 +94,18 @@ namespace donkey::params
             juce::NormalisableRange<float>(-24.0f, 6.0f, 0.1f),
             0.0f,
             juce::AudioParameterFloatAttributes().withLabel("dB")));
+
+        p.push_back(std::make_unique<juce::AudioParameterBool>(
+            juce::ParameterID{ strumMode, 1 },
+            "MIDI Strum Mode",
+            false));
+
+        p.push_back(std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID{ strumSpeedMs, 1 },
+            "Strum Speed",
+            juce::NormalisableRange<float>(8.0f, 60.0f, 0.5f),
+            22.0f,
+            juce::AudioParameterFloatAttributes().withLabel("ms")));
 
         return { p.begin(), p.end() };
     }

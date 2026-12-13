@@ -3,6 +3,7 @@
 #include "Parameters.h"
 #include "dsp/AcousticEngine.h"
 #include "dsp/GuitarSampleBank.h"
+#include "midi/GuitarPatternLibrary.h"
 #include <juce_audio_devices/juce_audio_devices.h>
 #include <juce_audio_processors/juce_audio_processors.h>
 
@@ -49,6 +50,23 @@ public:
     void postNoteOnFromUI(int midiNote, int velocity, int midiChannel = 1);
     void postNoteOffFromUI(int midiNote, int midiChannel = 1);
 
+    // Rhythm Pattern Player controls (thread-safe UI <-> Audio)
+    void setPatternPlaying(bool play);
+    bool isPatternPlaying() const noexcept { return reqPatternPlaying.load(std::memory_order_relaxed); }
+
+    void setPatternIndex(int idx);
+    int getPatternIndex() const noexcept { return reqPatternIndex.load(std::memory_order_relaxed); }
+
+    void setPatternSyncToHost(bool sync) noexcept { reqSyncToHost.store(sync, std::memory_order_relaxed); }
+    bool isPatternSyncToHost() const noexcept { return reqSyncToHost.load(std::memory_order_relaxed); }
+
+    void setPatternInternalBpm(double bpm);
+    double getPatternInternalBpm() const noexcept { return reqInternalBpm.load(std::memory_order_relaxed); }
+    double getEffectiveBpm() const noexcept { return lastEffectiveBpm.load(std::memory_order_relaxed); }
+
+    void setUiLatchedChord(const std::vector<int>& notes);
+    std::vector<int> getActiveOrLatchedChord() const;
+
 private:
     struct SharedSampleBank
     {
@@ -74,6 +92,20 @@ private:
     std::atomic<float>* pReverbMix     = nullptr;
     std::atomic<float>* pStereoWidth   = nullptr;
     std::atomic<float>* pMasterGainDb  = nullptr;
+    std::atomic<float>* pStrumMode     = nullptr;
+    std::atomic<float>* pStrumSpeedMs  = nullptr;
+
+    donkey::midi::GuitarPatternPlayer patternPlayer;
+    juce::MidiBuffer patternMidiBuffer;
+    std::vector<int> patternChordScratch;
+
+    std::atomic<bool> reqPatternPlaying{ false };
+    std::atomic<int> reqPatternIndex{ 0 };
+    std::atomic<bool> reqSyncToHost{ true };
+    std::atomic<double> reqInternalBpm{ 76.0 };
+    std::atomic<double> lastEffectiveBpm{ 76.0 };
+    std::atomic<uint64_t> uiLatchedMaskLow{ 0 };
+    std::atomic<uint64_t> uiLatchedMaskHigh{ 0 };
 
     int currentProgram = 0;
 

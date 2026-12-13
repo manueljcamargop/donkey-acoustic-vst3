@@ -1,4 +1,5 @@
 #include "AcousticEngine.h"
+#include <algorithm>
 #include <cmath>
 
 namespace donkey::dsp
@@ -6,6 +7,7 @@ namespace donkey::dsp
     AcousticEngine::AcousticEngine(std::shared_ptr<const GuitarSampleBank> bank)
         : sampleBank(std::move(bank))
     {
+        heldChordNotes.reserve(16);
         for (auto& e : stringEnergy)
             e.store(0.0f, std::memory_order_relaxed);
     }
@@ -51,6 +53,12 @@ namespace donkey::dsp
         peakRight.store(0.0f, std::memory_order_relaxed);
         activeMaskLow.store(0, std::memory_order_relaxed);
         activeMaskHigh.store(0, std::memory_order_relaxed);
+        heldMaskLow.store(0, std::memory_order_relaxed);
+        heldMaskHigh.store(0, std::memory_order_relaxed);
+        chordInteracted.store(false, std::memory_order_relaxed);
+        heldChordNotes.clear();
+        for (auto& p : pendingStrumQueue)
+            p = PendingStrumNote{};
     }
 
     float AcousticEngine::readCubicHermite(const float* data, int length, double pos) noexcept
@@ -232,15 +240,213 @@ namespace donkey::dsp
         }
     }
 
-    void AcousticEngine::handleMidiMessage(const juce::MidiMessage& msg, const EngineParameters& params)
+    void AcousticEngine::chokeAllRingingVoices(float fadeSeconds)
     {
+        const float step = 1.0f / juce::jmax(16.0f, static_cast<float>(hostSampleRate * static_cast<double>(fadeSeconds)));
+        for (auto& v : voices)
+        {
+            if (v.active && v.state != GuitarVoice::State::Choke)
+            {
+                v.state = GuitarVoice::State::Choke;
+                v.chokeStep = step;
+                v.heldByKey = false;
+                v.heldByPedal = false;
+            }
+        }
+    }
+
+    void AcousticEngine::scheduleStrumNote(int midiNote, int velocity, int channel, int64_t delaySamples, bool isNoteOff)
+    {
+        for (auto& p : pendingStrumQueue)
+        {
+            if (!p.active)
+            {
+                p.active = true;
+                p.midiNote = midiNote;
+                p.velocity = velocity;
+                p.channel = channel;
+                p.samplesRemaining = juce::jmax<int64_t>(0, delaySamples);
+                p.isNoteOff = isNoteOff;
+                return;
+            }
+        }
+    }
+
+    void AcousticEngine::tickPendingStrum(int chunkLen, const EngineParameters& params)
+    {
+        for (auto& p : pendingStrumQueue)
+        {
+            if (!p.active)
+                continue;
+
+            p.samplesRemaining -= chunkLen;
+            if (p.samplesRemaining <= 0)
+            {
+                p.active = false;
+                if (p.isNoteOff)
+                    releaseNote(p.midiNote, params);
+                else
+                    triggerNote(p.midiNote, p.velocity, p.channel, params);
+            }
+        }
+    }
+
+    void AcousticEngine::handleStrumKeyswitch(int keyMidi, int velocity, const EngineParameters& params)
+    {
+        // E1 (28): Mute / Apagado (works even if chord just released)
+        if (keyMidi == 28)
+        {
+            for (auto& p : pendingStrumQueue)
+                p.active = false;
+            chokeAllRingingVoices(0.015f);
+
+            // Subtle percussive fret-mute tap on lowest 2 held notes if available
+            const int ghostCount = juce::jmin(2, static_cast<int>(heldChordNotes.size()));
+            for (int i = 0; i < ghostCount; ++i)
+            {
+                const int n = heldChordNotes[static_cast<size_t>(i)];
+                const int ghostVel = juce::jlimit(14, 38, velocity / 3);
+                triggerNote(n, ghostVel, 1, params);
+                scheduleStrumNote(n, 0, 1, static_cast<int64_t>(hostSampleRate * 0.022), true);
+            }
+            return;
+        }
+
+        if (heldChordNotes.empty())
+            return;
+
+        const int count = static_cast<int>(heldChordNotes.size());
+        const float spreadMs = juce::jlimit(5.0f, 80.0f, params.strumSpeedMs);
+        double spreadScale = 1.0;
+        int velScalePct = 100;
+        bool reverse = false;
+        int startIdx = 0;
+        int endIdx = count; // exclusive
+
+        switch (keyMidi)
+        {
+            case 24: // C1: Downstrum Full
+                break;
+            case 25: // C#1: Downstrum Bass (bottom 3)
+                endIdx = juce::jmin(count, 3);
+                break;
+            case 26: // D1: Upstrum Full
+                reverse = true;
+                spreadScale = 0.85;
+                velScalePct = 92;
+                break;
+            case 27: // D#1: Upstrum Treble (top 3)
+                reverse = true;
+                startIdx = juce::jmax(0, count - 3);
+                spreadScale = 0.80;
+                velScalePct = 88;
+                break;
+            case 29: // F1: Soft Brush Down
+                spreadScale = 1.40;
+                velScalePct = 70;
+                break;
+            case 31: // G1: Bass Note only
+                endIdx = 1;
+                break;
+            case 33: // A1: Treble Up (top 3)
+                reverse = true;
+                startIdx = juce::jmax(0, count - 3);
+                spreadScale = 0.85;
+                velScalePct = 90;
+                break;
+            default:
+                return;
+        }
+
+        // Clear any un-fired strum notes from a previous stroke
+        for (auto& p : pendingStrumQueue)
+            p.active = false;
+
+        const double stepSamples = (static_cast<double>(spreadMs) * spreadScale * 0.001) * hostSampleRate;
+        int orderIdx = 0;
+
+        if (!reverse)
+        {
+            for (int i = startIdx; i < endIdx; ++i)
+            {
+                const int note = heldChordNotes[static_cast<size_t>(i)];
+                const int vel = juce::jlimit(16, 127, (velocity * velScalePct) / 100 - orderIdx * 2);
+                const int64_t delay = static_cast<int64_t>(std::round(static_cast<double>(orderIdx) * stepSamples));
+                if (delay <= 0)
+                    triggerNote(note, vel, 1, params);
+                else
+                    scheduleStrumNote(note, vel, 1, delay, false);
+                ++orderIdx;
+            }
+        }
+        else
+        {
+            for (int i = endIdx - 1; i >= startIdx; --i)
+            {
+                const int note = heldChordNotes[static_cast<size_t>(i)];
+                const int vel = juce::jlimit(16, 127, (velocity * velScalePct) / 100 - orderIdx * 2);
+                const int64_t delay = static_cast<int64_t>(std::round(static_cast<double>(orderIdx) * stepSamples));
+                if (delay <= 0)
+                    triggerNote(note, vel, 1, params);
+                else
+                    scheduleStrumNote(note, vel, 1, delay, false);
+                ++orderIdx;
+            }
+        }
+    }
+
+    void AcousticEngine::handleMidiMessage(const juce::MidiMessage& msg, const EngineParameters& params, bool allowStrumMode)
+    {
+        const int note = msg.getNoteNumber();
+
         if (msg.isNoteOn())
         {
-            triggerNote(msg.getNoteNumber(), msg.getVelocity(), msg.getChannel(), params);
+            // Always track chord-zone notes (>= E2/40) so Rhythm Patterns & OLED can read live chords
+            if (note >= 40)
+            {
+                if (std::find(heldChordNotes.begin(), heldChordNotes.end(), note) == heldChordNotes.end())
+                {
+                    heldChordNotes.push_back(note);
+                    std::sort(heldChordNotes.begin(), heldChordNotes.end());
+                }
+                chordInteracted.store(true, std::memory_order_relaxed);
+            }
+
+            if (allowStrumMode && params.strumMode)
+            {
+                if (note >= 24 && note <= 39)
+                    handleStrumKeyswitch(note, msg.getVelocity(), params);
+                return;
+            }
+
+            triggerNote(note, msg.getVelocity(), msg.getChannel(), params);
         }
         else if (msg.isNoteOff())
         {
-            releaseNote(msg.getNoteNumber(), params);
+            if (note >= 40)
+            {
+                auto it = std::remove(heldChordNotes.begin(), heldChordNotes.end(), note);
+                heldChordNotes.erase(it, heldChordNotes.end());
+
+                if (allowStrumMode && params.strumMode && heldChordNotes.empty() && !sustainPedalDown)
+                {
+                    for (auto& p : pendingStrumQueue)
+                        p.active = false;
+                    for (auto& v : voices)
+                    {
+                        if (v.active && v.heldByKey && v.state != GuitarVoice::State::Choke)
+                        {
+                            v.heldByKey = false;
+                            v.state = GuitarVoice::State::Release;
+                        }
+                    }
+                }
+            }
+
+            if (allowStrumMode && params.strumMode)
+                return;
+
+            releaseNote(note, params);
         }
         else if (msg.isSustainPedalOn())
         {
@@ -259,22 +465,17 @@ namespace donkey::dsp
         else if (msg.isAllNotesOff() || msg.isAllSoundOff())
         {
             sustainPedalDown = false;
-            for (auto& v : voices)
-            {
-                if (v.active)
-                {
-                    v.state = GuitarVoice::State::Choke;
-                    v.chokeStep = 1.0f / juce::jmax(16.0f, static_cast<float>(hostSampleRate * 0.015));
-                    v.heldByKey = false;
-                    v.heldByPedal = false;
-                }
-            }
+            heldChordNotes.clear();
+            for (auto& p : pendingStrumQueue)
+                p.active = false;
+            chokeAllRingingVoices(0.015f);
         }
     }
 
     void AcousticEngine::process(juce::AudioBuffer<float>& output,
                                  const juce::MidiBuffer& midiMessages,
-                                 const EngineParameters& params)
+                                 const EngineParameters& params,
+                                 const juce::MidiBuffer* patternMidi)
     {
         juce::ScopedNoDenormals noDenormals;
 
@@ -287,6 +488,8 @@ namespace donkey::dsp
 
         auto midiIt = midiMessages.cbegin();
         const auto midiEnd = midiMessages.cend();
+        auto patIt = (patternMidi != nullptr) ? patternMidi->cbegin() : midiEnd;
+        const auto patEnd = (patternMidi != nullptr) ? patternMidi->cend() : midiEnd;
 
         const double pitchBendRatio = std::pow(2.0, static_cast<double>(pitchBendSemitones) / 12.0);
         auto* outL = output.getWritePointer(0);
@@ -297,12 +500,22 @@ namespace donkey::dsp
         {
             while (midiIt != midiEnd && (*midiIt).samplePosition <= pos)
             {
-                handleMidiMessage((*midiIt).getMessage(), params);
+                handleMidiMessage((*midiIt).getMessage(), params, true);
                 ++midiIt;
             }
+            while (patIt != patEnd && (*patIt).samplePosition <= pos)
+            {
+                handleMidiMessage((*patIt).getMessage(), params, false);
+                ++patIt;
+            }
 
-            const int nextEvent = (midiIt != midiEnd) ? juce::jmin(numSamples, (*midiIt).samplePosition) : numSamples;
+            int nextEvent = numSamples;
+            if (midiIt != midiEnd)
+                nextEvent = juce::jmin(nextEvent, (*midiIt).samplePosition);
+            if (patIt != patEnd)
+                nextEvent = juce::jmin(nextEvent, (*patIt).samplePosition);
             const int chunkLen = juce::jmax(1, nextEvent - pos);
+            tickPendingStrum(chunkLen, params);
 
             for (auto& v : voices)
             {
@@ -368,8 +581,13 @@ namespace donkey::dsp
         // Flush any remaining MIDI events stamped at numSamples
         while (midiIt != midiEnd)
         {
-            handleMidiMessage((*midiIt).getMessage(), params);
+            handleMidiMessage((*midiIt).getMessage(), params, true);
             ++midiIt;
+        }
+        while (patIt != patEnd)
+        {
+            handleMidiMessage((*patIt).getMessage(), params, false);
+            ++patIt;
         }
 
         // Acoustic body resonance & tone EQ
@@ -454,6 +672,18 @@ namespace donkey::dsp
         activeVoiceCount.store(count, std::memory_order_relaxed);
         activeMaskLow.store(lo, std::memory_order_relaxed);
         activeMaskHigh.store(hi, std::memory_order_relaxed);
+
+        uint64_t hLo = 0;
+        uint64_t hHi = 0;
+        for (int n : heldChordNotes)
+        {
+            if (n >= 0 && n < 64)
+                hLo |= (uint64_t{ 1 } << n);
+            else if (n >= 64 && n < 128)
+                hHi |= (uint64_t{ 1 } << (n - 64));
+        }
+        heldMaskLow.store(hLo, std::memory_order_relaxed);
+        heldMaskHigh.store(hHi, std::memory_order_relaxed);
     }
 
     float AcousticEngine::getStringEnergy(int strIdx) const noexcept
@@ -467,5 +697,11 @@ namespace donkey::dsp
     {
         low64 = activeMaskLow.load(std::memory_order_relaxed);
         high64 = activeMaskHigh.load(std::memory_order_relaxed);
+    }
+
+    void AcousticEngine::getHeldChordMask(uint64_t& low64, uint64_t& high64) const noexcept
+    {
+        low64 = heldMaskLow.load(std::memory_order_relaxed);
+        high64 = heldMaskHigh.load(std::memory_order_relaxed);
     }
 }

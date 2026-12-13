@@ -60,6 +60,75 @@ DonKeyAcousticEditor::DonKeyAcousticEditor(DonKeyAcousticProcessor& proc)
     // Interactive vibrating strings over the soundboard
     addAndMakeVisible(stringsOverlay);
 
+    // Strum & Rhythm Groove Bar (sits on upper Sitka spruce above rosette)
+    strumModeBtn.setClickingTogglesState(true);
+    strumModeBtn.setTooltip("Modo Rasgueo MIDI: C1=Abajo, D1=Arriba, E1=Apagado, F1=Suave, G1=Bajo, A1=Agudas | Acordes en C2+");
+    strumModeAttach = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
+        processor.getAPVTS(), donkey::params::strumMode, strumModeBtn);
+    addAndMakeVisible(strumModeBtn);
+
+    setupKnob(strumSpeedKnob, donkey::params::strumSpeedMs, "STRUM SPEED", strumSpeedAttach);
+    strumSpeedKnob.setTooltip("Velocidad entre cuerdas al rasguear (ms)");
+
+    {
+        const auto& pats = donkey::midi::getGuitarPatterns();
+        for (size_t i = 0; i < pats.size(); ++i)
+            patternBox.addItem(pats[i].name, static_cast<int>(i) + 1);
+        patternBox.setSelectedId(processor.getPatternIndex() + 1, juce::dontSendNotification);
+        patternBox.onChange = [this]()
+        {
+            const int idx = juce::jmax(0, patternBox.getSelectedId() - 1);
+            processor.setPatternIndex(idx);
+            const auto& p = donkey::midi::getGuitarPatterns();
+            if (idx < static_cast<int>(p.size()))
+            {
+                bpmSlider.setValue(p[static_cast<size_t>(idx)].defaultBpm, juce::dontSendNotification);
+                oledDisplay.setTemporaryHint("RITMO", p[static_cast<size_t>(idx)].name);
+            }
+        };
+        addAndMakeVisible(patternBox);
+    }
+
+    patternPlayBtn.setClickingTogglesState(true);
+    patternPlayBtn.setToggleState(processor.isPatternPlaying(), juce::dontSendNotification);
+    patternPlayBtn.setTooltip("Reproducir / detener el ritmo seleccionado (sigue tus acordes MIDI o los botones Em..F)");
+    patternPlayBtn.onClick = [this]()
+    {
+        const bool play = patternPlayBtn.getToggleState();
+        processor.setPatternPlaying(play);
+        patternPlayBtn.setButtonText(play ? "STOP" : "PLAY");
+    };
+    patternPlayBtn.setButtonText(processor.isPatternPlaying() ? "STOP" : "PLAY");
+    addAndMakeVisible(patternPlayBtn);
+
+    syncHostBtn.setClickingTogglesState(true);
+    syncHostBtn.setToggleState(processor.isPatternSyncToHost(), juce::dontSendNotification);
+    syncHostBtn.setTooltip("Sincronizar tempo con el DAW (desactiva para usar BPM propio)");
+    syncHostBtn.onClick = [this]()
+    {
+        const bool sync = syncHostBtn.getToggleState();
+        processor.setPatternSyncToHost(sync);
+        bpmSlider.setEnabled(!sync);
+    };
+    addAndMakeVisible(syncHostBtn);
+
+    bpmSlider.setSliderStyle(juce::Slider::LinearBar);
+    bpmSlider.setRange(40.0, 220.0, 1.0);
+    bpmSlider.setValue(processor.getPatternInternalBpm(), juce::dontSendNotification);
+    bpmSlider.setTextValueSuffix(" BPM");
+    bpmSlider.setEnabled(!processor.isPatternSyncToHost());
+    bpmSlider.onValueChange = [this]()
+    {
+        processor.setPatternInternalBpm(bpmSlider.getValue());
+    };
+    addAndMakeVisible(bpmSlider);
+
+    addAndMakeVisible(dragMidiTile);
+
+    saveMidiBtn.setTooltip("Guardar el patron actual como archivo .mid");
+    saveMidiBtn.onClick = [this]() { savePatternMidiWithDialog(); };
+    addAndMakeVisible(saveMidiBtn);
+
     // Lower spruce 6-knob boutique preamp
     struct Spec { const char* id; const char* label; };
     static constexpr std::array<Spec, 6> kKnobSpecs{{
@@ -179,6 +248,13 @@ void DonKeyAcousticEditor::timerCallback()
     if (meterL > 0.002f || meterR > 0.002f)
         repaint(static_cast<int>(getWidth() * 0.94f), 0,
                 static_cast<int>(getWidth() * 0.06f), static_cast<int>(getHeight() * 0.12f));
+
+    if (processor.isPatternSyncToHost())
+    {
+        const double eff = std::round(processor.getEffectiveBpm());
+        if (std::abs(bpmSlider.getValue() - eff) >= 0.5)
+            bpmSlider.setValue(eff, juce::dontSendNotification);
+    }
 }
 
 void DonKeyAcousticEditor::paint(juce::Graphics& g)
@@ -257,6 +333,22 @@ void DonKeyAcousticEditor::paint(juce::Graphics& g)
         drawBar(mx + barW + 3.0f, meterR);
     }
 
+    // Upper Sitka spruce smoked-walnut Strum & Rhythm Groove Bar
+    {
+        const auto bar = juce::Rectangle<float>(w * 0.075f, h * 0.120f, w * 0.850f, h * 0.064f);
+        g.setColour(juce::Colour(0xCC160D08));
+        g.fillRoundedRectangle(bar, 8.0f);
+        g.setColour(juce::Colour(0x779A7B47));
+        g.drawRoundedRectangle(bar, 8.0f, 1.0f);
+
+        g.setFont(juce::FontOptions(juce::jmax(8.5f, h * 0.0115f)).withStyle("Bold"));
+        g.setColour(juce::Colour(0xFFD7BA82));
+        g.drawText("MS",
+                   static_cast<int>(w * 0.172f), static_cast<int>(h * 0.163f),
+                   static_cast<int>(w * 0.036f), static_cast<int>(h * 0.018f),
+                   juce::Justification::centred, false);
+    }
+
     // Lower spruce preamp subtle smoked-walnut rail & engraved brass knob nameplates
     {
         const auto rail = juce::Rectangle<float>(w * 0.075f, h * 0.697f, w * 0.850f, h * 0.173f);
@@ -327,6 +419,24 @@ void DonKeyAcousticEditor::resized()
     // Center vibrating strings overlay
     stringsOverlay.setBounds(getLocalBounds());
 
+    // Upper Strum & Rhythm Groove Bar
+    {
+        const int barY = juce::roundToInt(h * 0.128f);
+        const int barH = juce::roundToInt(h * 0.048f);
+
+        strumModeBtn.setBounds(juce::roundToInt(w * 0.088f), barY, juce::roundToInt(w * 0.076f), barH);
+
+        const int spdSize = juce::roundToInt(h * 0.044f);
+        strumSpeedKnob.setBounds(juce::roundToInt(w * 0.172f), juce::roundToInt(h * 0.123f), spdSize, spdSize);
+
+        patternBox.setBounds(juce::roundToInt(w * 0.218f), barY, juce::roundToInt(w * 0.235f), barH);
+        patternPlayBtn.setBounds(juce::roundToInt(w * 0.463f), barY, juce::roundToInt(w * 0.080f), barH);
+        syncHostBtn.setBounds(juce::roundToInt(w * 0.553f), barY, juce::roundToInt(w * 0.068f), barH);
+        bpmSlider.setBounds(juce::roundToInt(w * 0.630f), barY, juce::roundToInt(w * 0.095f), barH);
+        dragMidiTile.setBounds(juce::roundToInt(w * 0.736f), barY, juce::roundToInt(w * 0.112f), barH);
+        saveMidiBtn.setBounds(juce::roundToInt(w * 0.856f), barY, juce::roundToInt(w * 0.056f), barH);
+    }
+
     // Lower spruce 6-knob boutique preamp
     const float railX = w * 0.075f;
     const float slotW = (w * 0.850f) / 6.0f;
@@ -356,4 +466,76 @@ void DonKeyAcousticEditor::resized()
                          juce::roundToInt(h * 0.062f));
 
     creditsOverlay.setBounds(getLocalBounds());
+}
+
+void DonKeyAcousticEditor::MidiDragTile::paint(juce::Graphics& g)
+{
+    const auto r = getLocalBounds().toFloat().reduced(1.0f);
+    g.setColour(dragging ? juce::Colour(0xFF4D3219) : juce::Colour(0xFF231710));
+    g.fillRoundedRectangle(r, 4.5f);
+    g.setColour(dragging ? juce::Colour(0xFFE2AE54) : juce::Colour(0x999C7A46));
+    g.drawRoundedRectangle(r, 4.5f, 1.1f);
+
+    g.setFont(juce::FontOptions(juce::jlimit(9.5f, 12.5f, static_cast<float>(getHeight()) * 0.38f)).withStyle("Bold"));
+    g.setColour(juce::Colour(0xFFFFDF9B));
+    g.drawFittedText("DRAG MIDI", getLocalBounds().reduced(4, 2), juce::Justification::centred, 1);
+}
+
+void DonKeyAcousticEditor::MidiDragTile::mouseDrag(const juce::MouseEvent& e)
+{
+    if (dragging || e.getDistanceFromDragStart() < 6)
+        return;
+
+    dragging = true;
+    repaint();
+
+    const auto f = owner.exportPatternToTempMidiFile();
+    if (f.existsAsFile())
+        juce::DragAndDropContainer::performExternalDragDropOfFiles({ f.getFullPathName() }, false, this);
+}
+
+juce::File DonKeyAcousticEditor::exportPatternToTempMidiFile() const
+{
+    const int idx = processor.getPatternIndex();
+    const auto& pats = donkey::midi::getGuitarPatterns();
+    juce::String safeName = (idx >= 0 && idx < static_cast<int>(pats.size()))
+                                ? juce::File::createLegalFileName(pats[static_cast<size_t>(idx)].name)
+                                : "DonKey-Acoustic-Pattern";
+    safeName = safeName.replaceCharacter(' ', '_');
+
+    auto tempDir = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("DonKeyAcousticMIDI");
+    tempDir.createDirectory();
+    auto file = tempDir.getChildFile("DonKey_" + safeName + ".mid");
+
+    const float spread = processor.getAPVTS().getRawParameterValue(donkey::params::strumSpeedMs)->load(std::memory_order_relaxed);
+    donkey::midi::exportPatternToMidiFile(idx, processor.getActiveOrLatchedChord(), processor.getEffectiveBpm(), file, spread);
+    return file;
+}
+
+void DonKeyAcousticEditor::savePatternMidiWithDialog()
+{
+    const int idx = processor.getPatternIndex();
+    const auto& pats = donkey::midi::getGuitarPatterns();
+    const juce::String defaultName = (idx >= 0 && idx < static_cast<int>(pats.size()))
+        ? ("DonKey_" + juce::File::createLegalFileName(pats[static_cast<size_t>(idx)].name).replaceCharacter(' ', '_') + ".mid")
+        : "DonKey_Acoustic_Pattern.mid";
+
+    midiFileChooser = std::make_unique<juce::FileChooser>(
+        "Guardar patron MIDI de Don-Key Acoustic",
+        juce::File::getSpecialLocation(juce::File::userDesktopDirectory).getChildFile(defaultName),
+        "*.mid");
+
+    midiFileChooser->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
+        [this, idx](const juce::FileChooser& fc)
+        {
+            auto target = fc.getResult();
+            if (target != juce::File{})
+            {
+                if (!target.hasFileExtension(".mid"))
+                    target = target.withFileExtension(".mid");
+                const float spread = processor.getAPVTS().getRawParameterValue(donkey::params::strumSpeedMs)->load(std::memory_order_relaxed);
+                donkey::midi::exportPatternToMidiFile(idx, processor.getActiveOrLatchedChord(), processor.getEffectiveBpm(), target, spread);
+                oledDisplay.setTemporaryHint("MIDI SAVED", target.getFileName());
+            }
+        });
 }

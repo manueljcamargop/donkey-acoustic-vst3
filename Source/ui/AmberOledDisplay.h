@@ -115,6 +115,8 @@ namespace donkey::ui
             uint64_t lo = 0, hi = 0;
             processor.getEngine().getActiveNoteMask(lo, hi);
             if (lo == 0 && hi == 0)
+                processor.getEngine().getHeldChordMask(lo, hi);
+            if (lo == 0 && hi == 0)
                 return {};
 
             int lowestMidi = -1;

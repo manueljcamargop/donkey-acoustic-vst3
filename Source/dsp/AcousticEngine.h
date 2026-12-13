@@ -7,6 +7,7 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <vector>
 
 namespace donkey::dsp
 {
@@ -23,6 +24,8 @@ namespace donkey::dsp
         float reverbMix = 0.22f;
         float stereoWidth = 0.45f;
         float masterGainDb = 0.0f;
+        bool strumMode = false;
+        float strumSpeedMs = 22.0f;
     };
 
     struct GuitarVoice
@@ -63,7 +66,8 @@ namespace donkey::dsp
 
         void process(juce::AudioBuffer<float>& output,
                      const juce::MidiBuffer& midiMessages,
-                     const EngineParameters& params);
+                     const EngineParameters& params,
+                     const juce::MidiBuffer* patternMidi = nullptr);
 
         // Lock-free telemetry for UI
         float getStringEnergy(int strIdx) const noexcept;
@@ -73,9 +77,27 @@ namespace donkey::dsp
         float getPeakLeft() const noexcept { return peakLeft.load(std::memory_order_relaxed); }
         float getPeakRight() const noexcept { return peakRight.load(std::memory_order_relaxed); }
         void getActiveNoteMask(uint64_t& low64, uint64_t& high64) const noexcept;
+        void getHeldChordMask(uint64_t& low64, uint64_t& high64) const noexcept;
+        const std::vector<int>& getHeldChordNotes() const noexcept { return heldChordNotes; }
+        bool hadChordInteractionSinceReset() const noexcept { return chordInteracted.load(std::memory_order_relaxed); }
+        void clearChordInteractionFlag() noexcept { chordInteracted.store(false, std::memory_order_relaxed); }
 
     private:
-        void handleMidiMessage(const juce::MidiMessage& msg, const EngineParameters& params);
+        struct PendingStrumNote
+        {
+            bool active = false;
+            int midiNote = 0;
+            int velocity = 96;
+            int channel = 1;
+            int64_t samplesRemaining = 0;
+            bool isNoteOff = false;
+        };
+
+        void handleMidiMessage(const juce::MidiMessage& msg, const EngineParameters& params, bool allowStrumMode);
+        void handleStrumKeyswitch(int keyMidi, int velocity, const EngineParameters& params);
+        void scheduleStrumNote(int midiNote, int velocity, int channel, int64_t delaySamples, bool isNoteOff);
+        void chokeAllRingingVoices(float fadeSeconds = 0.016f);
+        void tickPendingStrum(int chunkLen, const EngineParameters& params);
         void triggerNote(int midiNote, int velocity, int midiChannel, const EngineParameters& params);
         void releaseNote(int midiNote, const EngineParameters& params);
         void releasePedalNotes(const EngineParameters& params);
@@ -104,6 +126,12 @@ namespace donkey::dsp
         std::atomic<float> peakRight{ 0.0f };
         std::atomic<uint64_t> activeMaskLow{ 0 };
         std::atomic<uint64_t> activeMaskHigh{ 0 };
+        std::atomic<uint64_t> heldMaskLow{ 0 };
+        std::atomic<uint64_t> heldMaskHigh{ 0 };
+        std::atomic<bool> chordInteracted{ false };
+
+        std::vector<int> heldChordNotes;
+        std::array<PendingStrumNote, 64> pendingStrumQueue{};
 
         juce::AudioBuffer<float> dryWetTemp;
     };

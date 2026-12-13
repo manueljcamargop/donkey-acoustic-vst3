@@ -95,6 +95,67 @@ int main()
         REQUIRE(m != nullptr && static_cast<int>(m->load()) == 1);
     }
 
+    // Test 3b: Strum Mode (hold chord >= 40, trigger C1=24 downstrum & D1=26 upstrum & E1=28 mute)
+    {
+        proc.releaseResources();
+        proc.prepareToPlay(48000.0, 512);
+        if (auto* p = proc.getAPVTS().getParameter(donkey::params::strumMode))
+            p->setValueNotifyingHost(1.0f);
+
+        juce::AudioBuffer<float> buf(2, 512);
+        juce::MidiBuffer midi;
+        // Hold C major chord in chord zone (no immediate sound in strum mode)
+        midi.addEvent(juce::MidiMessage::noteOn(1, 48, (juce::uint8)100), 0);
+        midi.addEvent(juce::MidiMessage::noteOn(1, 52, (juce::uint8)100), 0);
+        midi.addEvent(juce::MidiMessage::noteOn(1, 55, (juce::uint8)100), 0);
+        proc.processBlock(buf, midi);
+        REQUIRE(proc.getEngine().getHeldChordNotes().size() == 3);
+
+        // Press C1 (24) to downstrum
+        midi.clear();
+        midi.addEvent(juce::MidiMessage::noteOn(1, 24, (juce::uint8)110), 0);
+        for (int blk = 0; blk < 6; ++blk)
+        {
+            proc.processBlock(buf, midi);
+            midi.clear();
+        }
+        REQUIRE(isBufferFiniteAndNonZero(buf));
+        REQUIRE(proc.getEngine().getActiveVoiceCount() >= 3);
+
+        // Press E1 (28) to mute
+        midi.addEvent(juce::MidiMessage::noteOn(1, 28, (juce::uint8)90), 0);
+        proc.processBlock(buf, midi);
+
+        if (auto* p = proc.getAPVTS().getParameter(donkey::params::strumMode))
+            p->setValueNotifyingHost(0.0f);
+    }
+
+    // Test 3c: Rhythm Pattern Library & MIDI export
+    {
+        const auto& pats = donkey::midi::getGuitarPatterns();
+        REQUIRE(pats.size() == 12);
+        auto mf = donkey::midi::buildMidiFileForPattern(0, { 40, 47, 52, 55, 59, 64 }, 90.0, 22.0f);
+        REQUIRE(mf.getNumTracks() == 1);
+        REQUIRE(mf.getTrack(0)->getNumEvents() > 10);
+
+        proc.setPatternIndex(3); // Rumba Flamenca
+        proc.setPatternSyncToHost(false);
+        proc.setPatternInternalBpm(108.0);
+        proc.setPatternPlaying(true);
+
+        juce::AudioBuffer<float> buf(2, 512);
+        juce::MidiBuffer midi;
+        bool gotAudio = false;
+        for (int blk = 0; blk < 20; ++blk)
+        {
+            proc.processBlock(buf, midi);
+            if (isBufferFiniteAndNonZero(buf))
+                gotAudio = true;
+        }
+        REQUIRE(gotAudio);
+        proc.setPatternPlaying(false);
+    }
+
     // Test 4: Editor construction & headless snapshot render check
     {
         std::unique_ptr<juce::AudioProcessorEditor> editor(proc.createEditor());

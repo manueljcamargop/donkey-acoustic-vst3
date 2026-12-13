@@ -131,6 +131,15 @@ namespace donkey::ui
 
             const double now = juce::Time::getMillisecondCounterHiRes();
             const auto& notes = kChords[static_cast<size_t>(juce::jlimit(0, 5, chordIdx))];
+
+            std::vector<int> chordVec;
+            for (int n : notes)
+                if (n >= 0) chordVec.push_back(n);
+            processor.setUiLatchedChord(chordVec);
+
+            if (processor.isPatternPlaying())
+                return;
+
             double offsetMs = 0.0;
             for (int n : notes)
             {

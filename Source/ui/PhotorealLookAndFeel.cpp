@@ -16,6 +16,15 @@ namespace donkey::ui
         setColour(juce::Slider::textBoxTextColourId, juce::Colour(0xFFF3DDA9));
         setColour(juce::Slider::textBoxBackgroundColourId, juce::Colour(0xAA170E09));
         setColour(juce::Slider::textBoxOutlineColourId, juce::Colour(0x55A88852));
+        setColour(juce::Slider::trackColourId, juce::Colour(0xFF5A3B1B));
+        setColour(juce::ComboBox::backgroundColourId, juce::Colour(0xFF21150E));
+        setColour(juce::ComboBox::textColourId, juce::Colour(0xFFFFDF9B));
+        setColour(juce::ComboBox::outlineColourId, juce::Colour(0x889C7A46));
+        setColour(juce::ComboBox::arrowColourId, juce::Colour(0xFFE2AE54));
+        setColour(juce::PopupMenu::backgroundColourId, juce::Colour(0xFF1D130D));
+        setColour(juce::PopupMenu::textColourId, juce::Colour(0xFFE8D2A4));
+        setColour(juce::PopupMenu::highlightedBackgroundColourId, juce::Colour(0xFF4D3219));
+        setColour(juce::PopupMenu::highlightedTextColourId, juce::Colour(0xFFFFE6B0));
     }
 
     void PhotorealLookAndFeel::drawRotarySlider(juce::Graphics& g,

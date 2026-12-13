@@ -28,6 +28,27 @@ private:
                    const juce::String& paramId,
                    const juce::String& displayName,
                    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>& attachment);
+    juce::File exportPatternToTempMidiFile() const;
+    void savePatternMidiWithDialog();
+
+    class MidiDragTile : public juce::Component,
+                         public juce::SettableTooltipClient
+    {
+    public:
+        explicit MidiDragTile(DonKeyAcousticEditor& ed) : owner(ed)
+        {
+            setMouseCursor(juce::MouseCursor::DraggingHandCursor);
+            setTooltip("Arrastra este bloque al DAW para copiar el patron MIDI rasgueado");
+        }
+        void paint(juce::Graphics& g) override;
+        void mouseDown(const juce::MouseEvent&) override { dragging = false; }
+        void mouseUp(const juce::MouseEvent&) override { if (dragging) { dragging = false; repaint(); } }
+        void mouseDrag(const juce::MouseEvent& e) override;
+
+    private:
+        DonKeyAcousticEditor& owner;
+        bool dragging = false;
+    };
 
     DonKeyAcousticProcessor& processor;
     donkey::ui::PhotorealLookAndFeel lookAndFeel;
@@ -70,6 +91,19 @@ private:
     donkey::ui::AuditionStrip auditionStrip;
     juce::TextButton presetBtn{ "PRESET" };
     juce::TextButton creditsBtn{ "CREDITS" };
+
+    // Strum & Rhythm Groove Bar
+    juce::TextButton strumModeBtn{ "STRUM" };
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> strumModeAttach;
+    juce::Slider strumSpeedKnob;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> strumSpeedAttach;
+    juce::ComboBox patternBox;
+    juce::TextButton patternPlayBtn{ "PLAY" };
+    juce::TextButton syncHostBtn{ "SYNC" };
+    juce::Slider bpmSlider;
+    MidiDragTile dragMidiTile{ *this };
+    juce::TextButton saveMidiBtn{ ".MID" };
+    std::unique_ptr<juce::FileChooser> midiFileChooser;
 
     // Modal credits overlay
     donkey::ui::CreditsOverlay creditsOverlay;
